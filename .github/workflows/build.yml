@@ -1,0 +1,267 @@
+name: Build VolumeEdge APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate project files
+        run: |
+          mkdir -p app/src/main/java/com/volumeedge app/src/main/res/xml app/src/main/res/values
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = 'VolumeEdge'
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.volumeedge'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId 'com.volumeedge'
+                  minSdk 26
+                  targetSdk 30
+                  versionCode 1
+                  versionName '1.0'
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:label="Volume Edge"
+                  android:allowBackup="false">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:theme="@android:style/Theme.Translucent.NoTitleBar">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".VolumeEdgeService"
+                      android:exported="true"
+                      android:label="Volume Edge"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_service_config" />
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/xml/accessibility_service_config.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagDefault"
+              android:canRetrieveWindowContent="false"
+              android:description="@string/service_desc"
+              android:notificationTimeout="100" />
+          EOF
+
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="service_desc">Shows a thin strip on the right edge. Tap or swipe it inward to open the system volume panel; drag it up or down to change volume.</string>
+          </resources>
+          EOF
+
+          cat > app/src/main/java/com/volumeedge/MainActivity.java <<'EOF'
+          package com.volumeedge;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.provider.Settings;
+
+          public class MainActivity extends Activity {
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                  finish();
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/volumeedge/VolumeEdgeService.java <<'EOF'
+          package com.volumeedge;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.content.Context;
+          import android.graphics.Color;
+          import android.graphics.PixelFormat;
+          import android.media.AudioManager;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.view.accessibility.AccessibilityEvent;
+
+          public class VolumeEdgeService extends AccessibilityService {
+
+              private WindowManager windowManager;
+              private AudioManager audioManager;
+              private View strip;
+
+              // Touch state
+              private float downX;
+              private float lastY;
+              private boolean dragged;
+
+              @Override
+              protected void onServiceConnected() {
+                  super.onServiceConnected();
+                  windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+                  audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+
+                  final float density = getResources().getDisplayMetrics().density;
+                  final int screenH = getResources().getDisplayMetrics().heightPixels;
+                  final int stripW = (int) (28 * density);
+                  final int stripH = screenH * 30 / 100;
+                  final float stepPx = 40 * density;
+                  final float swipePx = 40 * density;
+
+                  strip = new View(this);
+                  // TEST BUILD: faint red so you can see where the zone is.
+                  // For the final version change this to Color.TRANSPARENT.
+                  strip.setBackgroundColor(Color.argb(60, 255, 0, 0));
+
+                  strip.setOnTouchListener(new View.OnTouchListener() {
+                      @Override
+                      public boolean onTouch(View v, MotionEvent e) {
+                          switch (e.getActionMasked()) {
+                              case MotionEvent.ACTION_DOWN:
+                                  downX = e.getRawX();
+                                  lastY = e.getRawY();
+                                  dragged = false;
+                                  return true;
+                              case MotionEvent.ACTION_MOVE: {
+                                  float dy = e.getRawY() - lastY;
+                                  if (Math.abs(dy) >= stepPx) {
+                                      audioManager.adjustStreamVolume(
+                                              AudioManager.STREAM_MUSIC,
+                                              dy < 0 ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER,
+                                              AudioManager.FLAG_SHOW_UI);
+                                      lastY = e.getRawY();
+                                      dragged = true;
+                                  }
+                                  return true;
+                              }
+                              case MotionEvent.ACTION_UP: {
+                                  float dx = e.getRawX() - downX;
+                                  if (!dragged || dx < -swipePx) {
+                                      // Show the system's own volume panel without changing volume.
+                                      audioManager.adjustStreamVolume(
+                                              AudioManager.STREAM_MUSIC,
+                                              AudioManager.ADJUST_SAME,
+                                              AudioManager.FLAG_SHOW_UI);
+                                  }
+                                  return true;
+                              }
+                              default:
+                                  return true;
+                          }
+                      }
+                  });
+
+                  WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                          stripW,
+                          stripH,
+                          WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                  | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                                  | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                          PixelFormat.TRANSLUCENT);
+                  lp.gravity = Gravity.TOP | Gravity.END;
+                  lp.y = screenH * 18 / 100;
+
+                  windowManager.addView(strip, lp);
+              }
+
+              @Override
+              public void onAccessibilityEvent(AccessibilityEvent event) {
+              }
+
+              @Override
+              public void onInterrupt() {
+              }
+
+              @Override
+              public void onDestroy() {
+                  super.onDestroy();
+                  if (strip != null && windowManager != null) {
+                      try {
+                          windowManager.removeView(strip);
+                      } catch (Exception ignored) {
+                      }
+                      strip = null;
+                  }
+              }
+          }
+          EOF
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VolumeEdge-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
