@@ -1,0 +1,572 @@
+name: Build VolumeEdge APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate project files
+        run: |
+          mkdir -p app/src/main/java/com/volumeedge app/src/main/res/xml app/src/main/res/values app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = 'VolumeEdge'
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.volumeedge'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId 'com.volumeedge'
+                  minSdk 26
+                  targetSdk 30
+                  versionCode 3
+                  versionName '3.0'
+              }
+
+              buildTypes {
+                  debug {
+                      debuggable false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:label="@string/app_name"
+                  android:icon="@mipmap/ic_launcher"
+                  android:allowBackup="false">
+
+                  <activity
+                      android:name=".SettingsActivity"
+                      android:exported="true"
+                      android:theme="@android:style/Theme.DeviceDefault">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".VolumeEdgeService"
+                      android:exported="true"
+                      android:label="@string/app_name"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_service_config" />
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/xml/accessibility_service_config.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagDefault"
+              android:canRetrieveWindowContent="false"
+              android:description="@string/service_desc" />
+          EOF
+
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">Volume Edge</string>
+              <string name="service_desc">Shows a thin touch zone on the screen edge. Tap or swipe it inward to open the system volume panel; drag it up or down to change the volume. It does nothing else.</string>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/values/colors.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_bg">#1B2559</color>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_fg.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M36,46h8l11,-9v34l-11,-9h-8z" />
+              <path
+                  android:fillColor="#00000000"
+                  android:strokeColor="#FFFFFF"
+                  android:strokeWidth="3.5"
+                  android:strokeLineCap="round"
+                  android:pathData="M62,45 a10,10 0 0 1 0,18" />
+              <path
+                  android:fillColor="#00000000"
+                  android:strokeColor="#9FB4FF"
+                  android:strokeWidth="3.5"
+                  android:strokeLineCap="round"
+                  android:pathData="M68,38 a19,19 0 0 1 0,32" />
+          </vector>
+          EOF
+
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_bg" />
+              <foreground android:drawable="@drawable/ic_fg" />
+          </adaptive-icon>
+          EOF
+
+          cat > app/src/main/java/com/volumeedge/SettingsActivity.java <<'EOF'
+          package com.volumeedge;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.view.View;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.SeekBar;
+          import android.widget.Switch;
+          import android.widget.TextView;
+
+          public class SettingsActivity extends Activity {
+
+              private SharedPreferences prefs;
+
+              private int dp(int v) {
+                  return (int) (v * getResources().getDisplayMetrics().density);
+              }
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  prefs = getSharedPreferences(VolumeEdgeService.PREFS, MODE_PRIVATE);
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(dp(20), dp(16), dp(20), dp(24));
+
+                  TextView note = new TextView(this);
+                  note.setText("সেটিংস খোলা থাকলে স্পর্শ এলাকাটা হালকা সাদা দেখাবে। বন্ধ করলে অদৃশ্য হয়ে যাবে। ভেতরের দিকে সোয়াইপ করলে ভলিউম প্যানেল আসবে, ওপর-নিচে টানলে ভলিউম বদলাবে।");
+                  note.setTextSize(14);
+                  note.setPadding(0, 0, 0, dp(16));
+                  root.addView(note);
+
+                  addSlider(root, "উচ্চতা", VolumeEdgeService.KEY_HEIGHT, 5, 60, VolumeEdgeService.DEF_HEIGHT, "%");
+                  addSlider(root, "চওড়া", VolumeEdgeService.KEY_WIDTH, 6, 60, VolumeEdgeService.DEF_WIDTH, "dp");
+                  addSlider(root, "ওপর থেকে দূরত্ব", VolumeEdgeService.KEY_POS, 0, 90, VolumeEdgeService.DEF_POS, "%");
+                  addSlider(root, "প্যানেল খুলতে সোয়াইপের দূরত্ব", VolumeEdgeService.KEY_SWIPE, 30, 120, VolumeEdgeService.DEF_SWIPE, "dp");
+
+                  addSwitch(root, "কম্পন (ভাইব্রেশন)", VolumeEdgeService.KEY_HAPTIC, true);
+                  addSwitch(root, "শুধু লক থাকলে কাজ করবে", VolumeEdgeService.KEY_LOCKONLY, false);
+                  addSwitch(root, "বাম পাশে রাখুন", VolumeEdgeService.KEY_LEFT, false);
+
+                  Button open = new Button(this);
+                  open.setText("অ্যাকসেসিবিলিটি সেটিংস খুলুন");
+                  open.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                      }
+                  });
+                  LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT,
+                          LinearLayout.LayoutParams.WRAP_CONTENT);
+                  blp.topMargin = dp(20);
+                  root.addView(open, blp);
+
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.addView(root);
+                  setContentView(scroll);
+              }
+
+              private void addSwitch(LinearLayout root, String label, final String key, boolean def) {
+                  Switch sw = new Switch(this);
+                  sw.setText(label);
+                  sw.setChecked(prefs.getBoolean(key, def));
+                  sw.setPadding(0, dp(10), 0, dp(10));
+                  sw.setOnCheckedChangeListener((b, checked) ->
+                          prefs.edit().putBoolean(key, checked).apply());
+                  root.addView(sw);
+              }
+
+              private void addSlider(LinearLayout root, final String label, final String key,
+                                     final int min, int max, int def, final String unit) {
+                  final TextView tv = new TextView(this);
+                  int cur = prefs.getInt(key, def);
+                  tv.setText(label + ": " + cur + unit);
+                  tv.setTextSize(16);
+                  tv.setPadding(0, dp(8), 0, 0);
+                  root.addView(tv);
+
+                  SeekBar sb = new SeekBar(this);
+                  sb.setMax(max - min);
+                  sb.setProgress(cur - min);
+                  sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      @Override
+                      public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
+                          int v = progress + min;
+                          tv.setText(label + ": " + v + unit);
+                          if (fromUser) {
+                              prefs.edit().putInt(key, v).apply();
+                          }
+                      }
+
+                      @Override
+                      public void onStartTrackingTouch(SeekBar s) {
+                      }
+
+                      @Override
+                      public void onStopTrackingTouch(SeekBar s) {
+                      }
+                  });
+                  root.addView(sb);
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  prefs.edit().putBoolean(VolumeEdgeService.KEY_PREVIEW, true).apply();
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  prefs.edit().putBoolean(VolumeEdgeService.KEY_PREVIEW, false).apply();
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/volumeedge/VolumeEdgeService.java <<'EOF'
+          package com.volumeedge;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.app.KeyguardManager;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.content.SharedPreferences;
+          import android.content.res.Configuration;
+          import android.graphics.Color;
+          import android.graphics.PixelFormat;
+          import android.graphics.drawable.GradientDrawable;
+          import android.media.AudioManager;
+          import android.util.DisplayMetrics;
+          import android.view.Gravity;
+          import android.view.HapticFeedbackConstants;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.view.accessibility.AccessibilityEvent;
+
+          /**
+           * Battery notes: no timers, no background threads, no network, and no accessibility
+           * events are requested. The service only wakes up when the strip is touched, when a
+           * setting changes, or when the screen turns off / the phone is unlocked.
+           */
+          public class VolumeEdgeService extends AccessibilityService {
+
+              static final String PREFS = "vol_edge";
+              static final String KEY_HEIGHT = "height";
+              static final String KEY_WIDTH = "width";
+              static final String KEY_POS = "pos";
+              static final String KEY_SWIPE = "swipe";
+              static final String KEY_LEFT = "left";
+              static final String KEY_HAPTIC = "haptic";
+              static final String KEY_LOCKONLY = "lock_only";
+              static final String KEY_PREVIEW = "preview";
+              static final int DEF_HEIGHT = 30;
+              static final int DEF_WIDTH = 28;
+              static final int DEF_POS = 18;
+              static final int DEF_SWIPE = 60;
+
+              private SharedPreferences prefs;
+              private WindowManager windowManager;
+              private AudioManager audioManager;
+              private KeyguardManager keyguardManager;
+              private View strip;
+              private WindowManager.LayoutParams lp;
+              private GradientDrawable glow;
+
+              private boolean left;
+              private boolean preview;
+              private boolean haptic;
+              private boolean lockOnly;
+              private boolean locked;
+              private int swipeDp;
+
+              private float downX;
+              private float lastY;
+              private boolean dragged;
+
+              private final SharedPreferences.OnSharedPreferenceChangeListener listener =
+                      (p, k) -> applyLayout();
+
+              private final BroadcastReceiver stateReceiver = new BroadcastReceiver() {
+                  @Override
+                  public void onReceive(Context context, Intent intent) {
+                      String a = intent.getAction();
+                      if (Intent.ACTION_SCREEN_OFF.equals(a)) {
+                          locked = true;
+                      } else if (Intent.ACTION_USER_PRESENT.equals(a)) {
+                          locked = false;
+                      }
+                      applyLayout();
+                  }
+              };
+
+              @Override
+              protected void onServiceConnected() {
+                  super.onServiceConnected();
+                  prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+                  windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+                  audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                  keyguardManager = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+                  locked = keyguardManager.isKeyguardLocked();
+
+                  strip = new View(this);
+                  strip.setOnTouchListener((v, e) -> onStripTouch(e));
+
+                  lp = new WindowManager.LayoutParams(
+                          WindowManager.LayoutParams.WRAP_CONTENT,
+                          WindowManager.LayoutParams.WRAP_CONTENT,
+                          WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                          PixelFormat.TRANSLUCENT);
+
+                  computeLayout();
+                  windowManager.addView(strip, lp);
+                  showBackground(false);
+
+                  prefs.registerOnSharedPreferenceChangeListener(listener);
+
+                  IntentFilter filter = new IntentFilter();
+                  filter.addAction(Intent.ACTION_SCREEN_OFF);
+                  filter.addAction(Intent.ACTION_USER_PRESENT);
+                  registerReceiver(stateReceiver, filter);
+              }
+
+              /** Reads the settings and fills in lp. Does not touch the window. */
+              private void computeLayout() {
+                  DisplayMetrics dm = getResources().getDisplayMetrics();
+                  int screenH = dm.heightPixels;
+
+                  int heightPct = prefs.getInt(KEY_HEIGHT, DEF_HEIGHT);
+                  int widthDp = prefs.getInt(KEY_WIDTH, DEF_WIDTH);
+                  int posPct = prefs.getInt(KEY_POS, DEF_POS);
+                  swipeDp = prefs.getInt(KEY_SWIPE, DEF_SWIPE);
+                  left = prefs.getBoolean(KEY_LEFT, false);
+                  haptic = prefs.getBoolean(KEY_HAPTIC, true);
+                  lockOnly = prefs.getBoolean(KEY_LOCKONLY, false);
+                  preview = prefs.getBoolean(KEY_PREVIEW, false);
+
+                  int h = screenH * heightPct / 100;
+                  int y = screenH * posPct / 100;
+                  if (y + h > screenH) {
+                      y = screenH - h;
+                  }
+
+                  int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                          | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                          | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+                  if (lockOnly && !locked) {
+                      // Unlocked and "lock screen only" is on: let touches pass through.
+                      flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                  }
+
+                  lp.flags = flags;
+                  lp.width = (int) (widthDp * dm.density);
+                  lp.height = h;
+                  lp.y = y;
+                  lp.x = 0;
+                  lp.gravity = Gravity.TOP | (left ? Gravity.START : Gravity.END);
+
+                  glow = new GradientDrawable(
+                          left ? GradientDrawable.Orientation.LEFT_RIGHT
+                               : GradientDrawable.Orientation.RIGHT_LEFT,
+                          new int[]{Color.argb(120, 255, 255, 255), Color.TRANSPARENT});
+              }
+
+              private void applyLayout() {
+                  if (strip == null || lp == null) {
+                      return;
+                  }
+                  computeLayout();
+                  try {
+                      windowManager.updateViewLayout(strip, lp);
+                  } catch (Exception ignored) {
+                  }
+                  showBackground(false);
+              }
+
+              private void showBackground(boolean pressed) {
+                  if (pressed) {
+                      strip.setBackground(glow);
+                  } else if (preview) {
+                      strip.setBackgroundColor(Color.argb(70, 255, 255, 255));
+                  } else {
+                      strip.setBackground(null);
+                  }
+              }
+
+              private void tick(int type) {
+                  if (haptic && strip != null) {
+                      strip.performHapticFeedback(type);
+                  }
+              }
+
+              private void showVolumePanel() {
+                  audioManager.adjustStreamVolume(
+                          AudioManager.STREAM_MUSIC,
+                          AudioManager.ADJUST_SAME,
+                          AudioManager.FLAG_SHOW_UI);
+              }
+
+              private boolean onStripTouch(MotionEvent e) {
+                  float density = getResources().getDisplayMetrics().density;
+                  float stepPx = 50 * density;
+                  float swipePx = swipeDp * density;
+
+                  switch (e.getActionMasked()) {
+                      case MotionEvent.ACTION_DOWN:
+                          downX = e.getRawX();
+                          lastY = e.getRawY();
+                          dragged = false;
+                          showBackground(true);
+                          tick(HapticFeedbackConstants.KEYBOARD_TAP);
+                          return true;
+
+                      case MotionEvent.ACTION_MOVE: {
+                          float dy = e.getRawY() - lastY;
+                          if (Math.abs(dy) >= stepPx) {
+                              audioManager.adjustStreamVolume(
+                                      AudioManager.STREAM_MUSIC,
+                                      dy < 0 ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER,
+                                      AudioManager.FLAG_SHOW_UI);
+                              tick(HapticFeedbackConstants.CLOCK_TICK);
+                              lastY = e.getRawY();
+                              dragged = true;
+                          }
+                          return true;
+                      }
+
+                      case MotionEvent.ACTION_UP: {
+                          showBackground(false);
+                          float dx = e.getRawX() - downX;
+                          boolean inward = left ? dx > swipePx : dx < -swipePx;
+                          if (inward && !dragged) {
+                              // A plain touch does nothing; only an inward swipe opens the panel.
+                              showVolumePanel();
+                              tick(HapticFeedbackConstants.CONFIRM);
+                          }
+                          return true;
+                      }
+
+                      case MotionEvent.ACTION_CANCEL:
+                          showBackground(false);
+                          return true;
+
+                      default:
+                          return true;
+                  }
+              }
+
+              @Override
+              public void onConfigurationChanged(Configuration newConfig) {
+                  super.onConfigurationChanged(newConfig);
+                  applyLayout();
+              }
+
+              @Override
+              public void onAccessibilityEvent(AccessibilityEvent event) {
+              }
+
+              @Override
+              public void onInterrupt() {
+              }
+
+              @Override
+              public void onDestroy() {
+                  super.onDestroy();
+                  if (prefs != null) {
+                      prefs.unregisterOnSharedPreferenceChangeListener(listener);
+                  }
+                  try {
+                      unregisterReceiver(stateReceiver);
+                  } catch (Exception ignored) {
+                  }
+                  if (strip != null && windowManager != null) {
+                      try {
+                          windowManager.removeView(strip);
+                      } catch (Exception ignored) {
+                      }
+                      strip = null;
+                  }
+              }
+          }
+          EOF
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VolumeEdge-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
